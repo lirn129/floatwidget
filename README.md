@@ -112,12 +112,15 @@ src-tauri/
 
 从 0.2.3 起，Windows 启动时会先显示管理窗口，挂件同步成功后再自动隐藏，避免隐藏窗口中的 WebView2 不执行脚本导致“完全没窗口”。
 
-启动日志：
+启动日志会同时写到多个位置，任意一个存在即可：
 
 - Windows：`%APPDATA%\com.lirn.floatwidget\startup.log`
-- Linux：`~/.local/share/com.lirn.floatwidget/startup.log`
+- Windows：`%LOCALAPPDATA%\com.lirn.floatwidget\startup.log`
+- Windows：`%TEMP%\FloatWidget\startup.log`
+- Windows：exe 所在目录下的 `startup.log`
+- Linux：`~/.local/share/com.lirn.floatwidget/startup.log` 或 `/tmp/FloatWidget/startup.log`
 
-崩溃日志为同目录下的 `panic.log`。如果日志文件不存在，优先检查：
+崩溃日志为同目录下的 `panic.log`。如果所有位置都没有日志，说明程序在进入 Rust `run()` 之前就没有执行，优先检查：
 
 1. Windows 是否安装了 WebView2 Runtime
 2. 是否被 SmartScreen / 杀毒软件拦截

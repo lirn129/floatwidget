@@ -986,53 +986,73 @@ fn truncate_text(input: &str, max_chars: usize) -> String {
 
 // ---------- 启动诊断 ----------
 
-fn log_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    #[cfg(not(target_os = "windows"))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-        })
-        .unwrap_or_else(std::env::temp_dir);
+fn log_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
 
-    base.join("com.lirn.floatwidget")
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("com.lirn.floatwidget"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("com.lirn.floatwidget"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+            dirs.push(PathBuf::from(data).join("com.lirn.floatwidget"));
+        } else if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("com.lirn.floatwidget"),
+            );
+        }
+    }
+    dirs.push(std::env::temp_dir().join("FloatWidget"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
-fn install_panic_hook() {
-    let dir = log_dir();
-    let default_hook = std::panic::take_hook();
+fn write_log_named(name: &str, message: &str) {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
 
-    std::panic::set_hook(Box::new(move |info| {
+    for dir in log_dirs() {
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("panic.log"))
+            .open(dir.join(name))
         {
-            let _ = writeln!(file, "PANIC: {info}");
+            let _ = writeln!(file, "[{timestamp}] {message}");
         }
+    }
+}
+
+fn write_log(message: &str) {
+    write_log_named("startup.log", message);
+}
+
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+
+    std::panic::set_hook(Box::new(move |info| {
+        write_log_named("panic.log", &format!("PANIC: {info}"));
         default_hook(info);
     }));
 }
 
 fn log_line(_app: &AppHandle, message: &str) {
-    let dir = log_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("startup.log"))
-    {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
-        let _ = writeln!(file, "[{timestamp}] {message}");
-    }
+    write_log(message);
 }
 
 #[tauri::command]
@@ -1470,6 +1490,16 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_hook();
+    write_log(&format!(
+        "run: entered exe={:?}",
+        std::env::current_exe()
+    ));
+    write_log(&format!(
+        "run: appdata={:?} localappdata={:?} temp={:?}",
+        std::env::var_os("APPDATA"),
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::temp_dir()
+    ));
 
     // Wayland 会话下优先走 XWayland：透明窗口与输入区域（鼠标穿透）才有稳定支持。
     #[cfg(target_os = "linux")]
@@ -1482,7 +1512,7 @@ pub fn run() {
         }
     }
 
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_manager(app);
         }))
@@ -1617,8 +1647,13 @@ pub fn run() {
             log_line(app.handle(), "setup: done");
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+
+    if let Err(err) = result {
+        write_log(&format!("run: exited with error: {err}"));
+        panic!("error while running tauri application: {err}");
+    }
+    write_log("run: exited cleanly");
 }
 
 #[tauri::command]
