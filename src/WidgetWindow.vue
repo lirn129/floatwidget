@@ -20,17 +20,25 @@ const definition = computed(() =>
   payload.value ? widgetRegistry[payload.value.widget.type] : null,
 )
 
+const log = (message: string) => {
+  void invoke('app_log', { message: `widget ${props.id}: ${message}` }).catch(() => {})
+}
+
 onMounted(async () => {
+  log('mounted')
   try {
     const state = await invoke<WidgetSyncPayload | null>('get_widget_state', { id: props.id })
     if (state) {
       payload.value = state
       locked.value = state.locked
+      log(`state loaded type=${state.widget.type} locked=${state.locked}`)
     } else {
       error.value = '挂件不存在或已被删除'
+      log('state missing')
     }
   } catch (err) {
     error.value = String(err)
+    log(`get state failed: ${String(err)}`)
   }
 
   unlisteners.push(
@@ -56,7 +64,9 @@ onMounted(async () => {
   await nextTick()
   try {
     await appWindow.show()
+    log('shown')
   } catch (err) {
+    log(`show failed: ${String(err)}`)
     console.warn('显示挂件窗口失败', err)
   }
 
@@ -64,7 +74,9 @@ onMounted(async () => {
     // 窗口刚显示，重新计算一次 Linux 输入区域（解锁热区）。
     try {
       await invoke('set_locked', { locked: true })
+      log('lock reapplied')
     } catch (err) {
+      log(`reapply lock failed: ${String(err)}`)
       console.warn(err)
     }
   }

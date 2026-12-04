@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -982,6 +984,62 @@ fn truncate_text(input: &str, max_chars: usize) -> String {
     output
 }
 
+// ---------- 启动诊断 ----------
+
+fn log_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+
+    base.join("com.lirn.floatwidget")
+}
+
+fn install_panic_hook() {
+    let dir = log_dir();
+    let default_hook = std::panic::take_hook();
+
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("panic.log"))
+        {
+            let _ = writeln!(file, "PANIC: {info}");
+        }
+        default_hook(info);
+    }));
+}
+
+fn log_line(_app: &AppHandle, message: &str) {
+    let dir = log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup.log"))
+    {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{timestamp}] {message}");
+    }
+}
+
+#[tauri::command]
+fn app_log(app: AppHandle, message: String) {
+    log_line(&app, &format!("ui: {message}"));
+}
+
 // ---------- 窗口 / 挂件管理 ----------
 
 fn widget_label(id: &str) -> String {
@@ -1119,6 +1177,16 @@ fn sync_widgets(
     *widget_state.runtimes.lock().unwrap() = runtimes;
     *widget_state.opacity.lock().unwrap() = opacity.clamp(0.2, 1.0);
 
+    log_line(
+        &app,
+        &format!(
+            "sync_widgets: total={} enabled={} apply_geometry={}",
+            widgets.len(),
+            widgets.iter().filter(|spec| spec.enabled).count(),
+            apply_geometry_flag
+        ),
+    );
+
     let mut keep = HashSet::new();
     for spec in widgets.iter().filter(|spec| spec.enabled) {
         let label = widget_label(&spec.id);
@@ -1133,7 +1201,14 @@ fn sync_widgets(
                 }
             }
             None => {
-                create_widget_window(&app, spec)?;
+                log_line(&app, &format!("sync_widgets: creating {label}"));
+                match create_widget_window(&app, spec) {
+                    Ok(_) => log_line(&app, &format!("sync_widgets: created {label}")),
+                    Err(err) => {
+                        log_line(&app, &format!("sync_widgets: create {label} failed: {err}"));
+                        return Err(err);
+                    }
+                }
             }
         }
     }
@@ -1170,6 +1245,7 @@ fn sync_widgets(
         let _ = app.emit_to(label.as_str(), "widget://sync", payload);
     }
 
+    log_line(&app, "sync_widgets: done");
     apply_lock(&app, locked);
     Ok(())
 }
@@ -1202,11 +1278,17 @@ fn set_widgets_on_top(app: &AppHandle, on_top: bool) {
 }
 
 fn show_manager(app: &AppHandle) {
+    log_line(app, "show_manager: called");
     // 管理面板打开时让挂件回到普通层级，避免置顶挂件盖住设置界面。
     set_widgets_on_top(app, false);
     if let Some(win) = app.get_webview_window("manager") {
-        let _ = win.show();
+        match win.show() {
+            Ok(()) => log_line(app, "show_manager: shown"),
+            Err(err) => log_line(app, &format!("show_manager: show failed: {err}")),
+        }
         let _ = win.set_focus();
+    } else {
+        log_line(app, "show_manager: manager window missing");
     }
 }
 
@@ -1387,6 +1469,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_hook();
+
     // Wayland 会话下优先走 XWayland：透明窗口与输入区域（鼠标穿透）才有稳定支持。
     #[cfg(target_os = "linux")]
     {
@@ -1432,15 +1516,26 @@ pub fn run() {
             set_locked,
             get_locked,
             get_hotkey,
-            get_platform
+            get_platform,
+            app_log
         ])
         .setup(|app| {
+            log_line(app.handle(), "setup: start");
             app.manage(UiState::default());
             app.manage(WidgetState::new());
             app.manage(MetricsState::new());
             app.manage(NetState::new());
+            log_line(app.handle(), "setup: states ready");
 
             build_tray(app)?;
+            log_line(app.handle(), "setup: tray ready");
+
+            #[cfg(target_os = "windows")]
+            {
+                // Windows 上先强制显示管理窗口，避免前端/挂件初始化失败时完全看不到界面。
+                log_line(app.handle(), "setup: windows show manager");
+                show_manager(app.handle());
+            }
 
             if let Some(win) = app.get_webview_window("manager") {
                 let manager = win.clone();
@@ -1505,6 +1600,21 @@ pub fn run() {
                 eprintln!("所有候选快捷键都被占用，请使用托盘菜单切换编辑模式");
             }
 
+            let watchdog = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                let any_visible = watchdog
+                    .webview_windows()
+                    .values()
+                    .any(|win| win.is_visible().unwrap_or(false));
+                log_line(&watchdog, &format!("watchdog: any_visible={any_visible}"));
+                if !any_visible {
+                    log_line(&watchdog, "watchdog: forcing manager show");
+                    show_manager(&watchdog);
+                }
+            });
+
+            log_line(app.handle(), "setup: done");
             Ok(())
         })
         .run(tauri::generate_context!())

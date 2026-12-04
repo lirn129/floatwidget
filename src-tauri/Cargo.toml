@@ -1,6 +1,6 @@
 [package]
 name = "floatwidget"
-version = "0.2.2"
+version = "0.2.3"
 description = "A cross-platform desktop floating widget panel"
 authors = ["lirn"]
 edition = "2021"

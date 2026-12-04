@@ -20,6 +20,11 @@ const hotkey = ref<string | null>(null)
 const selectedId = ref<string | null>(null)
 const ready = ref(false)
 const status = ref('')
+const platform = ref('')
+
+const log = (message: string) => {
+  void invoke('app_log', { message: `manager: ${message}` }).catch(() => {})
+}
 
 let saveTimer: number | undefined
 let syncTimer: number | undefined
@@ -71,6 +76,7 @@ async function layoutWidgets(force: boolean) {
 }
 
 async function syncWidgets(applyGeometryFlag = false) {
+  log(`sync start applyGeometry=${applyGeometryFlag}`)
   try {
     await invoke('sync_widgets', {
       widgets: config.value.widgets,
@@ -79,8 +85,10 @@ async function syncWidgets(applyGeometryFlag = false) {
       applyGeometryFlag,
     })
     status.value = ''
+    log('sync ok')
   } catch (err) {
     status.value = String(err)
+    log(`sync failed: ${String(err)}`)
     console.error('sync_widgets 失败', err)
   }
 }
@@ -186,9 +194,16 @@ async function hideManager() {
 }
 
 onMounted(async () => {
+  log('mounted')
   config.value = await loadConfig()
+  log(
+    `config loaded widgets=${config.value.widgets.length} enabled=${
+      config.value.widgets.filter((widget) => widget.enabled).length
+    } firstRun=${config.value.firstRun}`,
+  )
   await layoutWidgets(false)
   ready.value = true
+  log('layout ready')
 
   unlisteners.push(
     await listen<LayoutMoved>('layout://moved', (event) => onMoved(event.payload)),
@@ -214,6 +229,7 @@ onMounted(async () => {
       }, 150)
     }),
   )
+  log('listeners ready')
 
   try {
     hotkey.value = await invoke<string | null>('get_hotkey')
@@ -221,15 +237,37 @@ onMounted(async () => {
     console.warn('读取快捷键失败', err)
   }
 
+  try {
+    platform.value = await invoke<string>('get_platform')
+    log(`platform=${platform.value}`)
+  } catch (err) {
+    log(`get_platform failed: ${String(err)}`)
+  }
+
   await syncWidgets(true)
+  log(`sync finished status=${status.value || 'ok'}`)
 
   if (config.value.firstRun) {
     config.value.firstRun = false
     await saveConfig(config.value)
+    log('first run: opening manager')
     try {
       await invoke('open_manager')
     } catch (err) {
+      log(`open_manager failed: ${String(err)}`)
       console.warn('显示管理窗口失败', err)
+    }
+  } else if (
+    platform.value === 'windows' &&
+    !status.value &&
+    config.value.widgets.some((widget) => widget.enabled)
+  ) {
+    // Windows 启动时 Rust 会先显示管理窗口，挂件同步成功后再隐藏。
+    log('hiding manager after successful sync')
+    try {
+      await invoke('hide_manager')
+    } catch (err) {
+      log(`hide_manager failed: ${String(err)}`)
     }
   }
 })

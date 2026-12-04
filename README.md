@@ -108,6 +108,21 @@ src-tauri/
 4. `src/components/ManagerPanel.vue` 增加配置表单；
 5. 需要系统能力时，在 `src-tauri/src/lib.rs` 增加命令并注册到 `invoke_handler`。
 
+## Windows 启动排查
+
+从 0.2.3 起，Windows 启动时会先显示管理窗口，挂件同步成功后再自动隐藏，避免隐藏窗口中的 WebView2 不执行脚本导致“完全没窗口”。
+
+启动日志：
+
+- Windows：`%APPDATA%\com.lirn.floatwidget\startup.log`
+- Linux：`~/.local/share/com.lirn.floatwidget/startup.log`
+
+崩溃日志为同目录下的 `panic.log`。如果日志文件不存在，优先检查：
+
+1. Windows 是否安装了 WebView2 Runtime
+2. 是否被 SmartScreen / 杀毒软件拦截
+3. exe 是否需要「右键 → 属性 → 解除锁定」
+
 ## 已知限制
 
 - SSH 主机指纹未校验；数据库/SSH 暂不支持密钥文件与 OAuth
